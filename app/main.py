@@ -2,6 +2,7 @@
 FastAPI application — routes, session middleware, and startup.
 """
 
+import json
 import uuid
 from contextlib import asynccontextmanager
 
@@ -175,20 +176,23 @@ async def api_submit_annotation(
         page_id=page_id,
         session_id=session.id,
         publication_date=body.publication_date,
+        page_number=body.page_number,
     )
     db.add(annotation)
     db.flush()
 
     for r in body.regions:
-        db.add(Region(
+        region_kwargs = dict(
             annotation_id=annotation.id,
             region_type=r.region_type,
             title=r.title,
-            x=r.x,
-            y=r.y,
-            width=r.width,
-            height=r.height,
-        ))
+            shape_type=r.shape_type,
+        )
+        if r.shape_type == "rect":
+            region_kwargs.update(x=r.x, y=r.y, width=r.width, height=r.height)
+        else:
+            region_kwargs["points"] = json.dumps([p.model_dump() for p in r.points])
+        db.add(Region(**region_kwargs))
 
     record_annotation(db, page)
     db.commit()
@@ -262,6 +266,47 @@ async def api_admin_pages(
     )
 
 
+@app.get("/api/admin/page/{page_id}/annotations")
+async def api_page_annotations(page_id: int, db: DBSession = Depends(get_db)):
+    """Return all annotations for a given page, each with its regions."""
+    page = db.query(Page).filter(Page.id == page_id).first()
+    if not page:
+        raise HTTPException(404, "Page not found")
+
+    annotations = (
+        db.query(Annotation)
+        .filter(Annotation.page_id == page_id)
+        .order_by(Annotation.created_at)
+        .all()
+    )
+
+    return JSONResponse({
+        "page_id": page.id,
+        "filename": page.filename,
+        "image_url": f"/api/page/{page.id}/image",
+        "annotations": [
+            {
+                "annotation_id": ann.id,
+                "publication_date": ann.publication_date,
+                "page_number": ann.page_number,
+                "created_at": ann.created_at.isoformat() if ann.created_at else None,
+                "regions": [
+                    {
+                        "region_type": r.region_type,
+                        "title": r.title,
+                        "shape_type": r.shape_type or "rect",
+                        **({"x": r.x, "y": r.y, "width": r.width, "height": r.height}
+                           if (r.shape_type or "rect") == "rect"
+                           else {"points": json.loads(r.points) if r.points else []}),
+                    }
+                    for r in ann.regions
+                ],
+            }
+            for ann in annotations
+        ],
+    })
+
+
 @app.get("/api/admin/export")
 async def api_admin_export(db: DBSession = Depends(get_db)):
     """Export all annotations as JSON."""
@@ -280,15 +325,16 @@ async def api_admin_export(db: DBSession = Depends(get_db)):
             "filename": ann.page.filename,
             "session_token": ann.session.session_token,
             "publication_date": ann.publication_date,
+            "page_number": ann.page_number,
             "created_at": ann.created_at.isoformat() if ann.created_at else None,
             "regions": [
                 {
                     "region_type": r.region_type,
                     "title": r.title,
-                    "x": r.x,
-                    "y": r.y,
-                    "width": r.width,
-                    "height": r.height,
+                    "shape_type": r.shape_type or "rect",
+                    **({"x": r.x, "y": r.y, "width": r.width, "height": r.height}
+                       if (r.shape_type or "rect") == "rect"
+                       else {"points": json.loads(r.points) if r.points else []}),
                 }
                 for r in ann.regions
             ],

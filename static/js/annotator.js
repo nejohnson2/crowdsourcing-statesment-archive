@@ -2,7 +2,7 @@
  * Annotation canvas powered by Fabric.js.
  *
  * Users draw bounding-box rectangles on a newspaper page image,
- * classify each region, and submit the results.
+ * then optionally add points to reshape them into irregular polygons.
  */
 
 const REGION_TYPES = [
@@ -23,10 +23,11 @@ const COLORS = [
 
 let canvas;
 let currentPageId = null;
-let regions = [];       // { rect, id, type, title, label }
+let regions = [];       // { shape, id, type, title, label, shapeType, controlPoints }
 let regionIdCounter = 0;
 let isDrawing = false;
-let drawMode = true;
+let drawMode = false;
+let interactionMode = "navigate"; // "navigate", "draw", "select", "addpoint"
 let drawOrigin = null;
 let activeRect = null;
 let imgWidth = 1;
@@ -53,8 +54,9 @@ document.addEventListener("DOMContentLoaded", () => {
         selection: false,
     });
 
-    document.getElementById("btn-draw").addEventListener("click", () => setDrawMode(true));
-    document.getElementById("btn-select").addEventListener("click", () => setDrawMode(false));
+    document.getElementById("btn-draw").addEventListener("click", () => setMode("draw"));
+    document.getElementById("btn-select").addEventListener("click", () => setMode("select"));
+    document.getElementById("btn-addpoint").addEventListener("click", () => setMode("addpoint"));
     document.getElementById("btn-delete").addEventListener("click", deleteSelected);
     document.getElementById("btn-submit").addEventListener("click", submitAnnotations);
     document.getElementById("btn-skip").addEventListener("click", skipPage);
@@ -72,9 +74,31 @@ document.addEventListener("DOMContentLoaded", () => {
         opt.e.stopPropagation();
     });
 
-    // Alt+drag panning
+    // Click+drag panning, alt+click to add point, click shape to select
     canvas.on("mouse:down", (opt) => {
-        if (opt.e.altKey) {
+        // Alt+click on a shape edge: add a point (from any mode)
+        if (opt.e.altKey && interactionMode !== "draw") {
+            const added = tryAddPoint(canvas.getPointer(opt.e));
+            if (added) {
+                opt.e.preventDefault();
+                return;
+            }
+        }
+
+        // Navigate mode: click on a shape to select it
+        if (interactionMode === "navigate" && opt.target) {
+            const region = regions.find(r => r.shape === opt.target);
+            if (region) {
+                setMode("select");
+                canvas.setActiveObject(region.shape);
+                canvas.renderAll();
+                opt.e.preventDefault();
+                return;
+            }
+        }
+
+        // Panning (navigate mode default, or alt+drag fallback)
+        if (interactionMode === "navigate") {
             isPanning = true;
             panStart = { x: opt.e.clientX, y: opt.e.clientY };
             canvas.selection = false;
@@ -96,7 +120,7 @@ document.addEventListener("DOMContentLoaded", () => {
         panStart = null;
     });
 
-    // Keep labels in sync when rectangles are moved/resized
+    // Keep labels in sync when shapes are moved/resized
     canvas.on("object:moving", syncLabelPosition);
     canvas.on("object:scaling", syncLabelPosition);
     canvas.on("object:modified", onObjectModified);
@@ -106,9 +130,11 @@ document.addEventListener("DOMContentLoaded", () => {
         // Ignore if typing in an input
         if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") return;
         switch (e.key) {
-            case "d": case "D": setDrawMode(true); break;
-            case "s": case "S": setDrawMode(false); break;
+            case "r": case "R": case "d": case "D": setMode("draw"); break;
+            case "v": case "V": case "s": case "S": setMode("select"); break;
+            case "a": case "A": setMode("addpoint"); break;
             case "Delete": case "Backspace": deleteSelected(); break;
+            case "Escape": setMode("navigate"); break;
             case "=": case "+": zoomBy(1.25); e.preventDefault(); break;
             case "-": zoomBy(0.8); e.preventDefault(); break;
             case "0": zoomReset(); e.preventDefault(); break;
@@ -132,6 +158,7 @@ async function loadNextPage() {
     regionIdCounter = 0;
     currentPageId = null;
     document.getElementById("pub-date").value = "";
+    document.getElementById("page-number").value = "";
     document.getElementById("btn-submit").disabled = true;
 
     try {
@@ -183,7 +210,7 @@ function loadImage(url) {
                 scaleY: scale,
             });
 
-            setDrawMode(true);
+            setMode("navigate");
             updateRegionList();
             resolve();
         }, { crossOrigin: "anonymous" });
@@ -217,22 +244,29 @@ function updateZoomDisplay() {
 }
 
 // ---------------------------------------------------------------
-// Draw mode
+// Mode switching
 // ---------------------------------------------------------------
 
-function setDrawMode(on) {
-    drawMode = on;
-    document.getElementById("btn-draw").classList.toggle("btn-primary", on);
-    document.getElementById("btn-select").classList.toggle("btn-primary", !on);
+function setMode(mode) {
+    interactionMode = mode;
+    drawMode = mode === "draw";
+    const isSelect = mode === "select";
+    const isAddPt = mode === "addpoint";
+
+    document.getElementById("btn-draw").classList.toggle("btn-primary", drawMode);
+    document.getElementById("btn-select").classList.toggle("btn-primary", isSelect);
+    document.getElementById("btn-addpoint").classList.toggle("btn-primary", isAddPt);
 
     canvas.forEachObject((obj) => {
         if (obj._isLabel) {
-            // Labels never selectable
             obj.selectable = false;
             obj.evented = false;
+        } else if (obj._isControlPoint) {
+            obj.selectable = isSelect;
+            obj.evented = isSelect;
         } else {
-            obj.selectable = !on;
-            obj.evented = !on;
+            obj.selectable = isSelect;
+            obj.evented = isSelect;
         }
     });
     canvas.discardActiveObject();
@@ -242,23 +276,42 @@ function setDrawMode(on) {
     canvas.off("mouse:down", onDrawStart);
     canvas.off("mouse:move", onDrawMove);
     canvas.off("mouse:up", onDrawEnd);
+    canvas.off("mouse:down", onAddPointClick);
 
-    if (on) {
+    if (drawMode) {
         canvas.on("mouse:down", onDrawStart);
         canvas.on("mouse:move", onDrawMove);
         canvas.on("mouse:up", onDrawEnd);
         canvas.defaultCursor = "crosshair";
         canvas.hoverCursor = "crosshair";
-    } else {
+    } else if (isAddPt) {
+        canvas.on("mouse:down", onAddPointClick);
+        canvas.defaultCursor = "copy";
+        canvas.hoverCursor = "copy";
+    } else if (isSelect) {
         canvas.defaultCursor = "default";
         canvas.hoverCursor = "move";
+    } else {
+        // navigate
+        canvas.defaultCursor = "grab";
+        canvas.hoverCursor = "grab";
     }
 }
 
+// ---------------------------------------------------------------
+// Rectangle drawing
+// ---------------------------------------------------------------
+
 function onDrawStart(opt) {
     if (!drawMode || isPanning) return;
-    if (opt.e.altKey) return; // alt is for panning
+    if (opt.e.altKey) return; // alt is for adding points
     if (opt.target) return;
+
+    // Clean up any orphaned rect from a previous interrupted draw
+    if (activeRect) {
+        canvas.remove(activeRect);
+        activeRect = null;
+    }
 
     isDrawing = true;
     const pointer = canvas.getPointer(opt.e);
@@ -276,7 +329,6 @@ function onDrawStart(opt) {
         strokeWidth: 2,
         selectable: false,
         evented: false,
-        // Editable box config
         lockRotation: true,
         hasRotatingPoint: false,
         cornerStyle: "circle",
@@ -330,7 +382,8 @@ function onDrawEnd() {
 
     regions.push({
         id,
-        rect: activeRect,
+        shape: activeRect,
+        shapeType: "rect",
         label,
         type: "article",
         title: "",
@@ -338,21 +391,261 @@ function onDrawEnd() {
 
     activeRect = null;
     updateRegionList();
+    setMode("navigate");
 }
 
 // ---------------------------------------------------------------
-// Editable box helpers
+// Add point to shape (rect → polygon conversion)
+// ---------------------------------------------------------------
+
+function onAddPointClick(opt) {
+    if (interactionMode !== "addpoint" || isPanning) return;
+    if (opt.e.altKey) return;
+
+    const pointer = canvas.getPointer(opt.e);
+    if (tryAddPoint(pointer)) {
+        setMode("navigate");
+    }
+}
+
+/**
+ * Try to add a vertex near the closest edge of any region.
+ * Returns true if a point was added, false otherwise.
+ */
+function tryAddPoint(pointer) {
+    let bestRegion = null;
+    let bestDist = 30 / currentZoom; // max distance threshold
+    let bestInsertIdx = -1;
+
+    for (const region of regions) {
+        const pts = getCanvasPoints(region);
+        for (let i = 0; i < pts.length; i++) {
+            const j = (i + 1) % pts.length;
+            const dist = pointToSegmentDist(pointer, pts[i], pts[j]);
+            if (dist < bestDist) {
+                bestDist = dist;
+                bestRegion = region;
+                bestInsertIdx = j;
+            }
+        }
+    }
+
+    if (!bestRegion) return false;
+
+    // Convert rect to polygon if needed
+    if (bestRegion.shapeType === "rect") {
+        convertRectToPolygon(bestRegion);
+        // Recalculate insert index on the new polygon
+        const pts = getCanvasPoints(bestRegion);
+        bestDist = Infinity;
+        for (let i = 0; i < pts.length; i++) {
+            const j = (i + 1) % pts.length;
+            const dist = pointToSegmentDist(pointer, pts[i], pts[j]);
+            if (dist < bestDist) {
+                bestDist = dist;
+                bestInsertIdx = j;
+            }
+        }
+    }
+
+    // Insert the new point into the polygon
+    const polygon = bestRegion.shape;
+    const matrix = polygon.calcTransformMatrix();
+    const invMatrix = fabric.util.invertTransform(matrix);
+    const localPt = fabric.util.transformPoint(pointer, invMatrix);
+
+    polygon.points.splice(bestInsertIdx, 0, {
+        x: localPt.x + polygon.pathOffset.x,
+        y: localPt.y + polygon.pathOffset.y,
+    });
+
+    polygon.setCoords();
+    polygon.dirty = true;
+    createControlPoints(bestRegion);
+    canvas.renderAll();
+    return true;
+}
+
+/** Get the canvas-coordinate vertices of a region (works for both rect and polygon). */
+function getCanvasPoints(region) {
+    if (region.shapeType === "rect") {
+        const r = region.shape;
+        const l = r.left, t = r.top, w = r.width, h = r.height;
+        return [
+            { x: l, y: t },
+            { x: l + w, y: t },
+            { x: l + w, y: t + h },
+            { x: l, y: t + h },
+        ];
+    }
+    // polygon — transform local points to canvas coords
+    const polygon = region.shape;
+    const matrix = polygon.calcTransformMatrix();
+    return polygon.points.map(pt =>
+        fabric.util.transformPoint(
+            { x: pt.x - polygon.pathOffset.x, y: pt.y - polygon.pathOffset.y },
+            matrix
+        )
+    );
+}
+
+/** Distance from point p to line segment a-b. */
+function pointToSegmentDist(p, a, b) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return Math.sqrt((p.x - a.x) ** 2 + (p.y - a.y) ** 2);
+    let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq;
+    t = Math.max(0, Math.min(1, t));
+    const projX = a.x + t * dx;
+    const projY = a.y + t * dy;
+    return Math.sqrt((p.x - projX) ** 2 + (p.y - projY) ** 2);
+}
+
+/** Convert a rect region into a polygon region in-place. */
+function convertRectToPolygon(region) {
+    const rect = region.shape;
+    const color = rect.stroke;
+    const points = [
+        { x: rect.left, y: rect.top },
+        { x: rect.left + rect.width, y: rect.top },
+        { x: rect.left + rect.width, y: rect.top + rect.height },
+        { x: rect.left, y: rect.top + rect.height },
+    ];
+
+    const polygon = new fabric.Polygon(points, {
+        fill: rect.fill,
+        stroke: color,
+        strokeWidth: 2,
+        selectable: false,
+        evented: false,
+        lockRotation: true,
+        hasRotatingPoint: false,
+        objectCaching: false,
+        strokeUniform: true,
+    });
+
+    canvas.remove(rect);
+    canvas.add(polygon);
+
+    region.shape = polygon;
+    region.shapeType = "polygon";
+    region.controlPoints = [];
+
+    createControlPoints(region);
+    updateRegionList();
+}
+
+// ---------------------------------------------------------------
+// Polygon vertex control points
+// ---------------------------------------------------------------
+
+function createControlPoints(region) {
+    const polygon = region.shape;
+    const color = polygon.stroke;
+    const matrix = polygon.calcTransformMatrix();
+
+    // Remove old control points if any
+    removeControlPoints(region);
+
+    region.controlPoints = polygon.points.map((pt, idx) => {
+        const transformed = fabric.util.transformPoint(
+            { x: pt.x - polygon.pathOffset.x, y: pt.y - polygon.pathOffset.y },
+            matrix
+        );
+
+        const circle = new fabric.Circle({
+            left: transformed.x,
+            top: transformed.y,
+            radius: 6,
+            fill: "#fff",
+            stroke: color,
+            strokeWidth: 2,
+            originX: "center",
+            originY: "center",
+            hasBorders: false,
+            hasControls: false,
+            selectable: interactionMode === "select",
+            evented: interactionMode === "select",
+        });
+        circle._isControlPoint = true;
+        circle._regionId = region.id;
+        circle._pointIndex = idx;
+        canvas.add(circle);
+        return circle;
+    });
+}
+
+function removeControlPoints(region) {
+    if (region.controlPoints) {
+        region.controlPoints.forEach(cp => canvas.remove(cp));
+        region.controlPoints = [];
+    }
+}
+
+function updateControlPoints(region) {
+    const polygon = region.shape;
+    const matrix = polygon.calcTransformMatrix();
+
+    if (!region.controlPoints || region.controlPoints.length !== polygon.points.length) {
+        createControlPoints(region);
+        return;
+    }
+
+    polygon.points.forEach((pt, idx) => {
+        const transformed = fabric.util.transformPoint(
+            { x: pt.x - polygon.pathOffset.x, y: pt.y - polygon.pathOffset.y },
+            matrix
+        );
+        region.controlPoints[idx].set({ left: transformed.x, top: transformed.y });
+        region.controlPoints[idx].setCoords();
+    });
+}
+
+function onControlPointMoved(cp) {
+    const region = regions.find(r => r.id === cp._regionId);
+    if (!region || region.shapeType !== "polygon") return;
+
+    const polygon = region.shape;
+    const matrix = polygon.calcTransformMatrix();
+    const invMatrix = fabric.util.invertTransform(matrix);
+
+    const canvasPt = { x: cp.left, y: cp.top };
+    const localPt = fabric.util.transformPoint(canvasPt, invMatrix);
+
+    polygon.points[cp._pointIndex] = {
+        x: localPt.x + polygon.pathOffset.x,
+        y: localPt.y + polygon.pathOffset.y,
+    };
+
+    polygon.setCoords();
+    polygon.dirty = true;
+    canvas.renderAll();
+
+    // Update label position
+    const bound = polygon.getBoundingRect(true);
+    const vpt = canvas.viewportTransform;
+    const left = (bound.left - vpt[4]) / vpt[0];
+    const top = (bound.top - vpt[5]) / vpt[3];
+    region.label.set({ left: left + 4, top: top + 2 });
+    canvas.renderAll();
+}
+
+// ---------------------------------------------------------------
+// Editable shape helpers
 // ---------------------------------------------------------------
 
 function syncLabelPosition(opt) {
     const target = opt.target;
-    const region = regions.find((r) => r.rect === target);
+    if (target._isControlPoint) {
+        onControlPointMoved(target);
+        return;
+    }
+    const region = regions.find((r) => r.shape === target);
     if (!region) return;
 
-    // Get the actual bounding rect (accounts for scaling)
     const bound = target.getBoundingRect(true);
     const vpt = canvas.viewportTransform;
-    // Convert screen coords back to canvas coords
     const left = (bound.left - vpt[4]) / vpt[0];
     const top = (bound.top - vpt[5]) / vpt[3];
 
@@ -362,25 +655,38 @@ function syncLabelPosition(opt) {
 
 function onObjectModified(opt) {
     const target = opt.target;
-    const region = regions.find((r) => r.rect === target);
+
+    if (target._isControlPoint) {
+        onControlPointMoved(target);
+        return;
+    }
+
+    const region = regions.find((r) => r.shape === target);
     if (!region) return;
 
-    // After scaling, bake scale into width/height and reset scaleX/Y to 1
-    const newWidth = target.width * target.scaleX;
-    const newHeight = target.height * target.scaleY;
-    target.set({
-        width: newWidth,
-        height: newHeight,
-        scaleX: 1,
-        scaleY: 1,
-    });
-    target.setCoords();
+    if (region.shapeType === "rect") {
+        const newWidth = target.width * target.scaleX;
+        const newHeight = target.height * target.scaleY;
+        target.set({
+            width: newWidth,
+            height: newHeight,
+            scaleX: 1,
+            scaleY: 1,
+        });
+        target.setCoords();
 
-    // Update label position
-    region.label.set({
-        left: target.left + 4,
-        top: target.top + 2,
-    });
+        region.label.set({
+            left: target.left + 4,
+            top: target.top + 2,
+        });
+    } else if (region.shapeType === "polygon") {
+        updateControlPoints(region);
+        const bound = target.getBoundingRect(true);
+        const vpt = canvas.viewportTransform;
+        const left = (bound.left - vpt[4]) / vpt[0];
+        const top = (bound.top - vpt[5]) / vpt[3];
+        region.label.set({ left: left + 4, top: top + 2 });
+    }
     canvas.renderAll();
 }
 
@@ -410,7 +716,7 @@ function updateRegionList() {
         return `
         <div class="region-item" style="border-left: 3px solid ${color};">
             <div class="region-header">
-                <strong style="color:${color};">Region ${idx + 1}</strong>
+                <strong style="color:${color};">Region ${idx + 1} <span style="font-weight:400;font-size:0.8em;color:#718096;">${r.shapeType === "polygon" ? "polygon" : "rect"}</span></strong>
                 <button class="btn btn-sm btn-danger" onclick="removeRegion(${r.id})">Remove</button>
             </div>
             <label>Type</label>
@@ -427,15 +733,24 @@ function removeRegion(id) {
     if (idx === -1) return;
 
     const region = regions[idx];
-    canvas.remove(region.rect);
+    canvas.remove(region.shape);
     canvas.remove(region.label);
+    if (region.controlPoints) {
+        region.controlPoints.forEach(cp => canvas.remove(cp));
+    }
     regions.splice(idx, 1);
 
     // Renumber labels and recolor
     regions.forEach((r, i) => {
         const c = COLORS[i % COLORS.length];
         r.label.set({ text: String(i + 1), fill: c });
-        r.rect.set({ stroke: c, fill: c + "22", cornerColor: c });
+        r.shape.set({ stroke: c, fill: c + "22" });
+        if (r.shapeType === "rect") {
+            r.shape.set({ cornerColor: c });
+        }
+        if (r.controlPoints) {
+            r.controlPoints.forEach(cp => cp.set({ stroke: c }));
+        }
     });
     canvas.renderAll();
     updateRegionList();
@@ -455,8 +770,14 @@ function deleteSelected() {
     const active = canvas.getActiveObject();
     if (!active) return;
 
-    const region = regions.find((r) => r.rect === active);
-    if (region) removeRegion(region.id);
+    const region = regions.find((r) => r.shape === active);
+    if (region) {
+        removeRegion(region.id);
+        return;
+    }
+    if (active._isControlPoint) {
+        removeRegion(active._regionId);
+    }
 }
 
 // ---------------------------------------------------------------
@@ -483,14 +804,30 @@ async function submitAnnotations() {
 
     const payload = {
         publication_date: document.getElementById("pub-date").value.trim() || null,
-        regions: regions.map((r) => ({
-            region_type: r.type,
-            title: r.title || null,
-            x: r.rect.left / baseCanvasW,
-            y: r.rect.top / baseCanvasH,
-            width: r.rect.width / baseCanvasW,
-            height: r.rect.height / baseCanvasH,
-        })),
+        page_number: document.getElementById("page-number").value.trim() || null,
+        regions: regions.map((r) => {
+            const base = { region_type: r.type, title: r.title || null, shape_type: r.shapeType };
+            if (r.shapeType === "polygon") {
+                const polygon = r.shape;
+                const matrix = polygon.calcTransformMatrix();
+                base.points = polygon.points.map(pt => {
+                    const transformed = fabric.util.transformPoint(
+                        { x: pt.x - polygon.pathOffset.x, y: pt.y - polygon.pathOffset.y },
+                        matrix
+                    );
+                    return {
+                        x: transformed.x / baseCanvasW,
+                        y: transformed.y / baseCanvasH,
+                    };
+                });
+            } else {
+                base.x = r.shape.left / baseCanvasW;
+                base.y = r.shape.top / baseCanvasH;
+                base.width = r.shape.width / baseCanvasW;
+                base.height = r.shape.height / baseCanvasH;
+            }
+            return base;
+        }),
     };
 
     try {

@@ -46,6 +46,7 @@ class Annotation(Base):
     page_id = Column(Integer, ForeignKey("pages.id"), nullable=False)
     session_id = Column(Integer, ForeignKey("sessions.id"), nullable=False)
     publication_date = Column(Text, nullable=True)
+    page_number = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utcnow)
 
     page = relationship("Page", back_populates="annotations")
@@ -64,9 +65,11 @@ class Region(Base):
     annotation_id = Column(Integer, ForeignKey("annotations.id", ondelete="CASCADE"), nullable=False)
     region_type = Column(Text, nullable=False)
     title = Column(Text, nullable=True)
-    x = Column(Float, nullable=False)
-    y = Column(Float, nullable=False)
-    width = Column(Float, nullable=False)
-    height = Column(Float, nullable=False)
+    shape_type = Column(Text, default="rect", nullable=False)  # "rect" or "polygon"
+    x = Column(Float, nullable=True)
+    y = Column(Float, nullable=True)
+    width = Column(Float, nullable=True)
+    height = Column(Float, nullable=True)
+    points = Column(Text, nullable=True)  # JSON array of {x, y} for polygons (normalized 0-1)
 
     annotation = relationship("Annotation", back_populates="regions")

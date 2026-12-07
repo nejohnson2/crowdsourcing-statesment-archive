@@ -1,6 +1,112 @@
 {% extends "base.html" %}
 {% block title %}Admin Dashboard — Newspaper Annotator{% endblock %}
 
+{% block head %}
+<style>
+    .admin-split {
+        display: flex;
+        gap: 1rem;
+        align-items: flex-start;
+    }
+    .admin-table-col {
+        flex: 1;
+        min-width: 0;
+    }
+    .admin-preview-col {
+        width: 480px;
+        flex-shrink: 0;
+        position: sticky;
+        top: 1rem;
+    }
+    .preview-card {
+        background: #fff;
+        border-radius: 8px;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        padding: 1rem;
+    }
+    .preview-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 0.75rem;
+    }
+    .preview-header h4 {
+        margin: 0;
+        font-size: 0.95rem;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .preview-nav {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+    }
+    .preview-meta {
+        font-size: 0.85rem;
+        color: #555;
+        margin-bottom: 0.75rem;
+        line-height: 1.5;
+    }
+    .preview-meta span {
+        display: inline-block;
+        background: #f7fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 4px;
+        padding: 0.1rem 0.4rem;
+        margin-right: 0.35rem;
+    }
+    .preview-img-wrap {
+        position: relative;
+        background: #e2e8f0;
+        border-radius: 6px;
+        overflow: hidden;
+    }
+    .preview-img-wrap img {
+        display: block;
+        width: 100%;
+        height: auto;
+    }
+    .preview-img-wrap svg {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+    }
+    .preview-regions-list {
+        margin-top: 0.75rem;
+        font-size: 0.85rem;
+    }
+    .preview-regions-list .pr-item {
+        display: flex;
+        gap: 0.5rem;
+        padding: 0.3rem 0;
+        border-bottom: 1px solid #edf2f7;
+    }
+    .pr-color {
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        flex-shrink: 0;
+        margin-top: 2px;
+    }
+    .pr-info { flex: 1; color: #4a5568; }
+    .pr-type { font-weight: 600; }
+    .filename-link {
+        color: #2b6cb0;
+        cursor: pointer;
+        text-decoration: underline;
+    }
+    .filename-link:hover { color: #1a4a7a; }
+    .row-selected td { background: #ebf8ff; }
+    @media (max-width: 1000px) {
+        .admin-split { flex-direction: column; }
+        .admin-preview-col { width: 100%; position: static; }
+    }
+</style>
+{% endblock %}
+
 {% block content %}
 <h1 style="margin-bottom:1rem;">Admin Dashboard</h1>
 
@@ -39,23 +145,51 @@
         <div class="progress-bar-inner" id="progress-bar" style="width:0%;">0%</div>
     </div>
 
-    <div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;">
-            <h3>Pages</h3>
-            <a href="/api/admin/export" class="btn btn-sm btn-primary" target="_blank">Export JSON</a>
+    <div class="admin-split">
+        <div class="admin-table-col">
+            <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;">
+                    <h3>Pages</h3>
+                    <a href="/api/admin/export" class="btn btn-sm btn-primary" target="_blank">Export JSON</a>
+                </div>
+                <table>
+                    <thead>
+                        <tr>
+                            <th onclick="sortBy('id')">ID</th>
+                            <th onclick="sortBy('filename')">Filename</th>
+                            <th onclick="sortBy('annotation_count')">Annotations</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="pages-tbody"></tbody>
+                </table>
+                <div class="pagination" id="pagination"></div>
+            </div>
         </div>
-        <table>
-            <thead>
-                <tr>
-                    <th onclick="sortBy('id')">ID</th>
-                    <th onclick="sortBy('filename')">Filename</th>
-                    <th onclick="sortBy('annotation_count')">Annotations</th>
-                    <th>Status</th>
-                </tr>
-            </thead>
-            <tbody id="pages-tbody"></tbody>
-        </table>
-        <div class="pagination" id="pagination"></div>
+
+        <div class="admin-preview-col" id="preview-col" style="display:none;">
+            <div class="preview-card">
+                <div class="preview-header">
+                    <h4 id="preview-filename"></h4>
+                    <button class="btn btn-sm" onclick="closePreview()" title="Close">&times;</button>
+                </div>
+
+                <div class="preview-nav" id="preview-nav" style="display:none;">
+                    <button class="btn btn-sm" id="btn-prev-ann" onclick="prevAnnotation()">&larr; Prev</button>
+                    <span id="ann-counter" style="font-size:0.85rem;color:#718096;"></span>
+                    <button class="btn btn-sm" id="btn-next-ann" onclick="nextAnnotation()">Next &rarr;</button>
+                </div>
+
+                <div class="preview-meta" id="preview-meta"></div>
+
+                <div class="preview-img-wrap" id="preview-img-wrap">
+                    <img id="preview-img" src="" alt="">
+                    <svg id="preview-svg" viewBox="0 0 1 1" preserveAspectRatio="none"></svg>
+                </div>
+
+                <div class="preview-regions-list" id="preview-regions-list"></div>
+            </div>
+        </div>
     </div>
 </div>
 {% endblock %}

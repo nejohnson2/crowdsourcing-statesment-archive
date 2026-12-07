@@ -1,17 +1,39 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+
+class PointSchema(BaseModel):
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
 
 
 class RegionSubmission(BaseModel):
     region_type: str
     title: str | None = None
-    x: float = Field(ge=0, le=1)
-    y: float = Field(ge=0, le=1)
-    width: float = Field(gt=0, le=1)
-    height: float = Field(gt=0, le=1)
+    shape_type: str = "rect"  # "rect" or "polygon"
+    # Rectangle fields (required when shape_type == "rect")
+    x: float | None = Field(default=None, ge=0, le=1)
+    y: float | None = Field(default=None, ge=0, le=1)
+    width: float | None = Field(default=None, gt=0, le=1)
+    height: float | None = Field(default=None, gt=0, le=1)
+    # Polygon fields (required when shape_type == "polygon")
+    points: list[PointSchema] | None = None
+
+    @model_validator(mode="after")
+    def check_shape_fields(self):
+        if self.shape_type == "rect":
+            if any(v is None for v in (self.x, self.y, self.width, self.height)):
+                raise ValueError("x, y, width, height are required for rect regions")
+        elif self.shape_type == "polygon":
+            if not self.points or len(self.points) < 3:
+                raise ValueError("At least 3 points are required for polygon regions")
+        else:
+            raise ValueError(f"Invalid shape_type: {self.shape_type}")
+        return self
 
 
 class AnnotationSubmission(BaseModel):
     publication_date: str | None = None
+    page_number: str | None = None
     regions: list[RegionSubmission]
 
 

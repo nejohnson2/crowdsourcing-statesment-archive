@@ -37,8 +37,9 @@ body {
     margin: 0 auto;
     padding: 1.5rem;
 }
-/* Wider container when annotating */
-.container:has(.annotate-layout) {
+/* Wider container when annotating or admin split view */
+.container:has(.annotate-layout),
+.container:has(.admin-split) {
     max-width: 1500px;
 }
 
